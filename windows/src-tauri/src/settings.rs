@@ -1,86 +1,89 @@
-// Preferences, stored as plain JSON in settings.json under platform::config_dir().
-// No secret ever lands here — API keys live in the OS keychain (see secrets.rs).
+// Preferences stored as plain JSON in ~/.config/coucou/settings.json.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub use crate::platform::config_dir;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherItem {
+    pub id: String,
+    pub name: String,
+    /// "app" | "folder" | "url"
+    pub kind: String,
+    pub target: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    pub sound_enabled: bool,
-    pub sound_volume: f64,
-    pub auto_close_interval: f64,
-    pub absence_interval: f64,
-    pub active_integrations: Vec<String>,
-    /// "primary" = the main display, "cursor" = whichever display the mouse is on.
+    /// "primary" = main display, "cursor" = display under cursor (falls back to primary on Wayland).
+    #[serde(default = "default_screen")]
     pub screen: String,
+    /// Logical pixels below the top screen edge (default 32 on GNOME, 0 otherwise).
+    #[serde(default = "default_top_offset")]
+    pub top_offset: f64,
+    /// Seconds after mouse leaves the expanded pill before auto-collapsing.
+    #[serde(default = "default_auto_close")]
+    pub auto_close_seconds: f64,
+    #[serde(default)]
     pub autostart: bool,
-    pub hooks_installed: bool,
-    /// Claude model used by the chat. Changeable in the settings window.
-    /// Defaulted explicitly so a settings.json written by an older build still loads.
-    #[serde(default = "default_model")]
-    pub model: String,
-    /// Which provider the chat talks to: "anthropic", "gemini" or "openai"
-    /// (the latter covers any OpenAI-compatible server, Ollama and LM Studio included).
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    #[serde(default = "default_gemini_model")]
-    pub gemini_model: String,
-    #[serde(default = "default_openai_model")]
-    pub openai_model: String,
-    #[serde(default = "default_openai_base_url")]
-    pub openai_base_url: String,
+    #[serde(default = "default_launchers")]
+    pub launchers: Vec<LauncherItem>,
 }
 
-fn default_provider() -> String {
-    "anthropic".to_string()
+fn default_screen() -> String {
+    "primary".to_string()
 }
 
-fn default_gemini_model() -> String {
-    crate::providers::GEMINI_DEFAULT_MODEL.to_string()
+fn default_top_offset() -> f64 {
+    crate::platform::default_top_inset()
 }
 
-fn default_openai_model() -> String {
-    crate::providers::OPENAI_DEFAULT_MODEL.to_string()
+fn default_auto_close() -> f64 {
+    1.8
 }
 
-fn default_openai_base_url() -> String {
-    crate::providers::OPENAI_DEFAULT_BASE.to_string()
-}
-
-fn default_model() -> String {
-    crate::claude::DEFAULT_MODEL.to_string()
+pub fn default_launchers() -> Vec<LauncherItem> {
+    vec![
+        LauncherItem {
+            id: "files".into(),
+            name: "Files".into(),
+            kind: "folder".into(),
+            target: "~".into(),
+        },
+        LauncherItem {
+            id: "terminal".into(),
+            name: "Terminal".into(),
+            kind: "app".into(),
+            target: "terminal".into(),
+        },
+        LauncherItem {
+            id: "vscode".into(),
+            name: "VS Code".into(),
+            kind: "app".into(),
+            target: "code".into(),
+        },
+        LauncherItem {
+            id: "browser".into(),
+            name: "Browser".into(),
+            kind: "url".into(),
+            target: "https://www.google.com".into(),
+        },
+    ]
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            sound_enabled: true,
-            sound_volume: 0.12,
-            auto_close_interval: 15.0,
-            absence_interval: 180.0,
-            active_integrations: vec![
-                "integration_resend".into(),
-                "integration_n8n".into(),
-                "integration_vercel".into(),
-                "integration_github".into(),
-            ],
-            screen: "primary".into(),
+            screen: default_screen(),
+            top_offset: default_top_offset(),
+            auto_close_seconds: default_auto_close(),
             autostart: false,
-            hooks_installed: false,
-            model: default_model(),
-            provider: default_provider(),
-            gemini_model: default_gemini_model(),
-            openai_model: default_openai_model(),
-            openai_base_url: default_openai_base_url(),
+            launchers: default_launchers(),
         }
     }
-}
-
-pub use crate::platform::{config_dir, local_dir};
-
-pub fn hook_exe_path() -> PathBuf {
-    local_dir().join("bin").join(crate::platform::HOOK_EXE)
 }
 
 fn settings_path() -> PathBuf {
@@ -88,10 +91,21 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load() -> Settings {
-    match std::fs::read(settings_path()) {
+    let mut s: Settings = match std::fs::read(settings_path()) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
         Err(_) => Settings::default(),
+    };
+    if s.screen != "primary" && s.screen != "cursor" {
+        s.screen = default_screen();
     }
+    if !s.top_offset.is_finite() || s.top_offset < 0.0 || s.top_offset > 300.0 {
+        s.top_offset = default_top_offset();
+    }
+    if !s.auto_close_seconds.is_finite() || s.auto_close_seconds < 0.3 || s.auto_close_seconds > 60.0
+    {
+        s.auto_close_seconds = default_auto_close();
+    }
+    s
 }
 
 pub fn save(settings: &Settings) -> std::io::Result<()> {

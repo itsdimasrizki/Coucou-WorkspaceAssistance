@@ -6,13 +6,9 @@
       "deb",
       "rpm"
     ],
-    "resources": {
-      "../target/release/coucou-hook.exe": null,
-      "../target/release/coucou-hook": "coucou-hook"
-    },
     "linux": {
       "appimage": {
-        "bundleMediaFramework": true
+        "bundleMediaFramework": false
       },
       "deb": {
         "depends": [
@@ -32,8 +28,8 @@
         "label": "island",
         "title": "Coucou",
         "url": "index.html",
-        "width": 240,
-        "height": 6,
+        "width": 540,
+        "height": 360,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -48,8 +44,7 @@
         "maximizable": false,
         "minimizable": false,
         "closable": false,
-        "dragDropEnabled": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
+        "dragDropEnabled": true
       }
     ]
   }

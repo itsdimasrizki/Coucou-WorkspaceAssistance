@@ -1,14 +1,5 @@
-// Linux: XDG directories for files, xdg-open for links and folders, and
-// gtk-layer-shell for the island window.
-//
-// Wayland gives an app no global cursor position and no say over where its
-// window goes, so the island works differently from Windows:
-//   * it is a layer-shell surface anchored to the top edge, above everything,
-//     on compositors that support it (COSMIC, KDE, wlroots — not GNOME);
-//   * click-through is the window's input region, set to the island shape, so
-//     the compositor itself sends every other click to whatever is underneath;
-//   * the cursor comes from the page's own mouse events, which only fire over
-//     the island — Mochi's eyes follow the pointer there, not across the screen.
+// Linux backend: XDG directories, xdg-open, GTK clipboard (text & files),
+// gtk-layer-shell (wlroots/KDE/COSMIC) and XWayland always-on-top click-through (GNOME).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -20,18 +11,23 @@ use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use tauri::{AppHandle, WebviewWindow};
 
-use super::{home_dir, LocalTime};
+pub struct LocalTime {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
 
-/// File name of the Claude Code relay.
-pub const HOOK_EXE: &str = "coucou-hook";
+// ── Directories & time ────────────────────────────────────────────────────────
 
-/// Environment variable holding the home directory.
-pub const HOME_VAR: &str = "HOME";
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
 
-// ── Files ─────────────────────────────────────────────────────────────────────
-
-/// An XDG base directory (`$XDG_CONFIG_HOME` …), or its fallback under the home
-/// directory when it is unset or not absolute.
 fn xdg(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
@@ -39,68 +35,19 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
         .unwrap_or_else(|| home_dir().join(fallback))
 }
 
-/// ~/.config/coucou — preferences.
+/// ~/.config/coucou
 pub fn config_dir() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("coucou")
 }
 
-/// ~/.local/share/coucou — where coucou-hook, the inbox and the log live. The
-/// relay has to sit at a stable path: an AppImage is mounted somewhere new on
-/// every launch.
+/// ~/.local/share/coucou
 pub fn local_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("coucou")
 }
 
-/// Environment the webview must inherit, set before any thread or process
-/// starts.
-///
-/// Inside an AppImage, WebKit uses the GStreamer bundled with it, and GStreamer
-/// keeps its plugin registry in ~/.cache/gstreamer-1.0 by default — the same
-/// file the system's GStreamer uses. The AppImage is mounted somewhere new on
-/// every launch, so each launch would rewrite the system's registry with
-/// plugin paths that vanish once Coucou quits. Give ours its own file.
-pub fn prepare_environment() {
-    // GNOME on Wayland has no layer-shell, and Wayland lets an app neither place
-    // its window nor keep it on top. Run through XWayland instead: there the
-    // island can sit at the top centre, always on top, with click-through.
-    // COUCOU_X11=0 keeps native Wayland; an explicit GDK_BACKEND always wins.
-    if std::env::var_os("GDK_BACKEND").is_none()
-        && std::env::var_os("DISPLAY").is_some()
-        && std::env::var("XDG_SESSION_TYPE").map(|t| t == "wayland").unwrap_or(false)
-        && is_gnome()
-        && std::env::var("COUCOU_X11").map(|v| v != "0").unwrap_or(true)
-    {
-        std::env::set_var("GDK_BACKEND", "x11");
-    }
-
-    if std::env::var_os("APPIMAGE").is_none() || std::env::var_os("GST_REGISTRY").is_some() {
-        return;
-    }
-    let cache = xdg("XDG_CACHE_HOME", ".cache").join("coucou");
-    if std::fs::create_dir_all(&cache).is_ok() {
-        std::env::set_var("GST_REGISTRY", cache.join("gstreamer-registry.bin"));
-    }
-}
-
-fn is_gnome() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .map(|d| d.to_uppercase().contains("GNOME"))
-        .unwrap_or(false)
-}
-
-/// Logical pixels to leave free at the top of the screen. GNOME's top bar is
-/// drawn over every ordinary window, so an island at y = 0 would sit hidden
-/// behind it: put it right under the bar instead. COUCOU_TOP_OFFSET overrides
-/// the guess (0 for none).
-pub fn top_inset() -> f64 {
-    if let Some(v) = std::env::var("COUCOU_TOP_OFFSET").ok().and_then(|v| v.parse::<f64>().ok()) {
-        return v.max(0.0);
-    }
-    if !LAYER_SURFACE.load(Ordering::Relaxed) && is_gnome() {
-        32.0
-    } else {
-        0.0
-    }
+pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 pub fn local_time() -> LocalTime {
@@ -119,56 +66,77 @@ pub fn local_time() -> LocalTime {
     }
 }
 
-/// Creates `dir` and closes it to other users. The log, the inbox of dropped
-/// files and the relay binary live under these directories; with the default
-/// umask they would come out 0755 and readable by anyone on the machine.
-pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+// ── Environment ───────────────────────────────────────────────────────────────
+
+pub fn prepare_environment() {
+    // GNOME Wayland has no gtk-layer-shell. Running via XWayland allows exact
+    // top-center positioning, always-on-top, and input-region click-through.
+    if std::env::var_os("GDK_BACKEND").is_none()
+        && std::env::var_os("DISPLAY").is_some()
+        && std::env::var("XDG_SESSION_TYPE")
+            .map(|t| t == "wayland")
+            .unwrap_or(false)
+        && is_gnome()
+        && std::env::var("COUCOU_X11").map(|v| v != "0").unwrap_or(true)
+    {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+
+    if std::env::var_os("APPIMAGE").is_none() || std::env::var_os("GST_REGISTRY").is_some() {
+        return;
+    }
+    let cache = xdg("XDG_CACHE_HOME", ".cache").join("coucou");
+    if std::fs::create_dir_all(&cache).is_ok() {
+        std::env::set_var("GST_REGISTRY", cache.join("gstreamer-registry.bin"));
+    }
 }
 
-/// True when `dir` is a real directory (not a symlink), owned by us, with no
-/// access for group or others: what `$XDG_RUNTIME_DIR` promises, checked
-/// rather than assumed, since the socket in it decides who can answer a
-/// permission request.
-fn is_private_dir(dir: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(dir)
-        .map(|m| {
-            m.file_type().is_dir() && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o077 == 0
-        })
+pub fn is_gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|d| d.to_uppercase().contains("GNOME"))
         .unwrap_or(false)
 }
 
-/// Where coucou-hook finds us: `$XDG_RUNTIME_DIR/coucou.sock`, or
-/// `/run/user/<uid>/coucou.sock` when the variable is missing. A directory
-/// that is not ours and private means no relay at all — never a fallback to a
-/// shared place like /tmp. Must match `socket_path()` in hook/src/unix.rs
-/// exactly.
-pub fn relay_socket_path() -> Option<PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
-    is_private_dir(&dir).then(|| dir.join("coucou.sock"))
+pub fn is_layer_surface() -> bool {
+    LAYER_SURFACE.load(Ordering::Relaxed)
 }
 
-// ── Processes ─────────────────────────────────────────────────────────────────
-
-/// Nothing to hide: a spawned process only gets a terminal if it asks for one.
-pub fn no_console(cmd: &mut Command) -> &mut Command {
-    cmd
+/// Logical pixels below the top screen edge (defaults to 32 on GNOME non-layer-shell).
+pub fn default_top_inset() -> f64 {
+    if let Some(v) = std::env::var("COUCOU_TOP_OFFSET")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+    {
+        return v.max(0.0);
+    }
+    if !LAYER_SURFACE.load(Ordering::Relaxed) && is_gnome() {
+        32.0
+    } else {
+        0.0
+    }
 }
+
+// ── Launch helpers ────────────────────────────────────────────────────────────
 
 pub fn open_url(url: &str) {
     let _ = Command::new("xdg-open").arg(url).spawn();
 }
 
 pub fn reveal_folder(path: &str) {
-    let _ = Command::new("xdg-open").arg(path).spawn();
+    let p = Path::new(path);
+    if p.is_dir() {
+        let _ = Command::new("xdg-open").arg(p).spawn();
+        return;
+    }
+    if find_on_path("nautilus").is_some() {
+        let _ = Command::new("nautilus").arg("--select").arg(p).spawn();
+        return;
+    }
+    if let Some(parent) = p.parent() {
+        let _ = Command::new("xdg-open").arg(parent).spawn();
+    }
 }
 
-/// Our own `which`: the first executable file named `stem` on $PATH.
 pub fn find_on_path(stem: &str) -> Option<PathBuf> {
     let dirs = std::env::var_os("PATH")?;
     std::env::split_paths(&dirs)
@@ -180,23 +148,74 @@ pub fn find_on_path(stem: &str) -> Option<PathBuf> {
         })
 }
 
-// ── Cursor ────────────────────────────────────────────────────────────────────
+// ── Clipboard ─────────────────────────────────────────────────────────────────
 
-/// Nothing polls the cursor here: the page reports it over the island, and the
-/// input region decides click-through (see the top of this file).
-pub const CURSOR_POLL: bool = false;
-
-pub fn cursor_physical() -> Option<(f64, f64)> {
-    None
+fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 8);
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
-pub fn left_button_down() -> bool {
-    false
+pub fn copy_text_to_clipboard(app: &AppHandle, text: String) -> Result<(), String> {
+    app.run_on_main_thread(move || {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        clipboard.set_text(&text);
+        clipboard.store();
+    })
+    .map_err(|e| format!("Clipboard dispatch failed: {e}"))
+}
+
+pub fn copy_files_to_clipboard(app: &AppHandle, paths: Vec<String>) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("No paths to copy".into());
+    }
+    let uris: Vec<String> = paths
+        .iter()
+        .map(|p| format!("file://{}", percent_encode_path(p)))
+        .collect();
+    let gnome_payload = format!("copy\n{}", uris.join("\n"));
+    let uri_list_payload = format!("{}\r\n", uris.join("\r\n"));
+    let text_payload = paths.join("\n");
+
+    app.run_on_main_thread(move || {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        let targets = [
+            gtk::TargetEntry::new("x-special/gnome-copied-files", gtk::TargetFlags::empty(), 0),
+            gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 1),
+            gtk::TargetEntry::new("UTF8_STRING", gtk::TargetFlags::empty(), 2),
+        ];
+        clipboard.set_with_data(&targets, move |_, selection, info| match info {
+            0 => {
+                let atom = gtk::gdk::Atom::intern("x-special/gnome-copied-files");
+                selection.set(&atom, 8, gnome_payload.as_bytes());
+            }
+            1 => {
+                let atom = gtk::gdk::Atom::intern("text/uri-list");
+                selection.set(&atom, 8, uri_list_payload.as_bytes());
+            }
+            _ => {
+                let atom = gtk::gdk::Atom::intern("UTF8_STRING");
+                selection.set(&atom, 8, text_payload.as_bytes());
+            }
+        });
+    })
+    .map_err(|e| format!("Clipboard dispatch failed: {e}"))
 }
 
 // ── Island window ─────────────────────────────────────────────────────────────
 
-/// The few gtk-layer-shell calls we need, straight from the C library.
 mod layer {
     use gtk::ffi::GtkWindow;
     use std::os::raw::{c_char, c_int};
@@ -215,15 +234,12 @@ mod layer {
         pub fn gtk_layer_set_anchor(window: *mut GtkWindow, edge: c_int, anchor: c_int);
         pub fn gtk_layer_set_exclusive_zone(window: *mut GtkWindow, zone: c_int);
         pub fn gtk_layer_set_keyboard_mode(window: *mut GtkWindow, mode: c_int);
+        pub fn gtk_layer_set_margin(window: *mut GtkWindow, edge: c_int, margin_px: c_int);
     }
 }
 
-/// True once the island window is a layer-shell surface.
 static LAYER_SURFACE: AtomicBool = AtomicBool::new(false);
 
-/// The input region last asked for, re-applied whenever the window is mapped:
-/// GTK resets it to the whole window on map. Until the page reports the island
-/// shape it is empty, so nothing takes the mouse.
 type Region = Option<(f64, f64, f64, f64)>;
 static INPUT_REGION: Mutex<Region> = Mutex::new(Some((0.0, 0.0, 0.0, 0.0)));
 
@@ -232,21 +248,13 @@ fn gtk_window_ptr(win: &gtk::ApplicationWindow) -> *mut gtk::ffi::GtkWindow {
     w.to_glib_none().0
 }
 
-/// WebKitGTK has no competing drop target to remove.
-pub fn unblock_webview_drops(_app: &AppHandle) {}
-
-/// Turns the island into an overlay surface on the top edge that never takes
-/// the keyboard. Must run before the window is first shown: a layer surface
-/// cannot be made out of a window the compositor already knows.
-///
-/// Without layer-shell (GNOME, X11, or COUCOU_LAYER_SHELL=0) the window stays
-/// an ordinary always-on-top window that refuses focus; where it lands is then
-/// up to the window manager.
 pub fn make_non_activating(win: &WebviewWindow) {
     let Ok(gw) = win.gtk_window() else { return };
-    // COUCOU_LAYER_SHELL=0 is the way out on a compositor where it misbehaves.
-    let wanted = std::env::var("COUCOU_LAYER_SHELL").map(|v| v != "0").unwrap_or(true);
+    let wanted = std::env::var("COUCOU_LAYER_SHELL")
+        .map(|v| v != "0")
+        .unwrap_or(true);
     let supported = unsafe { layer::gtk_layer_is_supported() } != 0;
+
     if !wanted || !supported || gw.is_realized() {
         let why = if !wanted {
             "COUCOU_LAYER_SHELL=0"
@@ -257,29 +265,25 @@ pub fn make_non_activating(win: &WebviewWindow) {
         };
         crate::log::line(format!("island is a regular window ({why})"));
         gw.set_accept_focus(false);
+        // Re-apply input region on map for regular XWayland windows too (fixes click-through).
+        gw.connect_map_event(move |w, _| {
+            apply_input_region(w, *INPUT_REGION.lock().unwrap());
+            gtk::glib::Propagation::Proceed
+        });
         return;
     }
-    // tao gives undecorated Wayland windows an empty titlebar to force
-    // client-side decorations. A layer surface has none, and a client-decorated
-    // GtkWindow recomputes its own input region (shadow margins included) on
-    // every map, over ours.
+
     gw.set_titlebar(None::<&gtk::Widget>);
     let ptr = gtk_window_ptr(&gw);
     unsafe {
         layer::gtk_layer_init_for_window(ptr);
         layer::gtk_layer_set_namespace(ptr, c"coucou".as_ptr());
         layer::gtk_layer_set_layer(ptr, layer::LAYER_OVERLAY);
-        // Top edge only: the compositor centres the surface horizontally.
         layer::gtk_layer_set_anchor(ptr, layer::EDGE_TOP, 1);
-        // -1: sit right against the screen edge, over any top panel, the way
-        // the Mac island sits in the notch.
         layer::gtk_layer_set_exclusive_zone(ptr, -1);
         layer::gtk_layer_set_keyboard_mode(ptr, layer::KEYBOARD_NONE);
     }
-    // WebKitGTK in a freshly mapped layer surface never paints its first frame
-    // (seen on COSMIC, and reproduced with a bare GTK window + WebKitGTK, no
-    // Tauri involved): the surface stays empty. Unmapping and mapping it once,
-    // right after the first map, gets it drawing for good.
+
     let remapped = std::cell::Cell::new(false);
     gw.connect_map_event(move |w, _| {
         apply_input_region(w, *INPUT_REGION.lock().unwrap());
@@ -293,25 +297,38 @@ pub fn make_non_activating(win: &WebviewWindow) {
         }
         gtk::glib::Propagation::Proceed
     });
+
     LAYER_SURFACE.store(true, Ordering::Relaxed);
     crate::log::line("island is a layer-shell overlay");
 }
 
-/// Temporarily allow keyboard focus so a text field inside the island can be
-/// typed in.
+pub fn set_layer_top_margin(win: &WebviewWindow, top_offset: f64) {
+    if !LAYER_SURFACE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(gw) = win.gtk_window() else { return };
+    unsafe {
+        layer::gtk_layer_set_margin(
+            gtk_window_ptr(&gw),
+            layer::EDGE_TOP,
+            top_offset.round().max(0.0) as i32,
+        );
+    }
+}
+
 pub fn set_activating(win: &WebviewWindow, activating: bool) {
     let Ok(gw) = win.gtk_window() else { return };
-    // The island is created `focusable: false` (tauri.linux.conf.json), so GTK
-    // refuses focus until we say otherwise — on a layer surface too.
     gw.set_accept_focus(activating);
     if LAYER_SURFACE.load(Ordering::Relaxed) {
-        let mode = if activating { layer::KEYBOARD_ON_DEMAND } else { layer::KEYBOARD_NONE };
+        let mode = if activating {
+            layer::KEYBOARD_ON_DEMAND
+        } else {
+            layer::KEYBOARD_NONE
+        };
         unsafe { layer::gtk_layer_set_keyboard_mode(gtk_window_ptr(&gw), mode) };
     }
 }
 
-/// Only this rectangle (window-logical pixels) takes the mouse; `None` means
-/// the whole window does. Everything outside goes to the window underneath.
 pub fn set_input_region(win: &WebviewWindow, rect: Region) {
     *INPUT_REGION.lock().unwrap() = rect;
     let Ok(gw) = win.gtk_window() else { return };
@@ -339,32 +356,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_private_directory_of_ours_can_hold_the_relay_socket() {
-        let base = std::env::temp_dir().join(format!("coucou-rt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let dir = base.join("runtime");
-        std::fs::create_dir_all(&dir).unwrap();
-        let set = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
-
-        set(0o700);
-        assert!(is_private_dir(&dir));
-
-        // Readable or reachable by group or others: no.
-        for open in [0o750, 0o705, 0o755, 0o777, 0o1777] {
-            set(open);
-            assert!(!is_private_dir(&dir), "{open:o} must be refused");
-        }
-
-        // A symlink to a private directory: no, the link itself is what we got.
-        set(0o700);
-        let link = base.join("link");
-        std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert!(!is_private_dir(&link));
-
-        // Missing: no.
-        assert!(!is_private_dir(&base.join("missing")));
-
-        let _ = std::fs::remove_dir_all(&base);
+    fn encodes_file_paths_for_uris() {
+        assert_eq!(
+            percent_encode_path("/home/user/My Notes/file #1.pdf"),
+            "/home/user/My%20Notes/file%20%231.pdf"
+        );
     }
 
     #[test]
