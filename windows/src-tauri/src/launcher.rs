@@ -1,4 +1,5 @@
-// Quick launcher for applications, folders, URLs, and Brave search tabs.
+// Quick launcher for applications, folders, URLs, and browser search tabs
+// (Brave on Linux, Chrome on Windows).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -16,6 +17,7 @@ fn expand_home(raw: &str) -> String {
 }
 
 fn spawn_terminal() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
     let candidates = [
         "ptyxis",
         "gnome-terminal",
@@ -25,6 +27,9 @@ fn spawn_terminal() -> Result<(), String> {
         "kitty",
         "xterm",
     ];
+    #[cfg(target_os = "windows")]
+    let candidates = ["wt", "pwsh", "powershell", "cmd"];
+
     for bin in candidates {
         if let Some(path) = platform::find_on_path(bin) {
             if Command::new(path).spawn().is_ok() {
@@ -76,16 +81,43 @@ pub fn search_in_brave(query: &str) -> Result<(), String> {
         return Ok(());
     };
 
-    for bin in ["brave-browser", "brave-browser-stable", "brave"] {
-        if let Some(path) = platform::find_on_path(bin) {
-            if Command::new(path).arg(&url).spawn().is_ok() {
+    #[cfg(target_os = "linux")]
+    {
+        for bin in ["brave-browser", "brave-browser-stable", "brave"] {
+            if let Some(path) = platform::find_on_path(bin) {
+                if Command::new(path).arg(&url).spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        let snap_brave = PathBuf::from("/snap/bin/brave");
+        if snap_brave.exists() && Command::new(snap_brave).arg(&url).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(chrome) = platform::find_on_path("chrome") {
+            if Command::new(chrome).arg(&url).spawn().is_ok() {
                 return Ok(());
             }
         }
-    }
-    let snap_brave = PathBuf::from("/snap/bin/brave");
-    if snap_brave.exists() && Command::new(snap_brave).arg(&url).spawn().is_ok() {
-        return Ok(());
+        for candidate in [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ] {
+            let p = PathBuf::from(candidate);
+            if p.exists() && Command::new(p).arg(&url).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join(r"Google\Chrome\Application\chrome.exe");
+            if p.exists() && Command::new(p).arg(&url).spawn().is_ok() {
+                return Ok(());
+            }
+        }
     }
 
     platform::open_url(&url);

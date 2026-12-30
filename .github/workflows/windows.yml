@@ -99,7 +99,6 @@ jobs:
           name: Coucou-Windows-portable
           path: |
             windows/target/release/coucou.exe
-            windows/target/release/coucou-hook.exe
           retention-days: 3
 
       - name: Publish the release

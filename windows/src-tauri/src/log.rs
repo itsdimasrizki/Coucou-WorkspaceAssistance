@@ -1,6 +1,8 @@
-// Small append-only log at ~/.local/share/coucou/coucou.log.
+// Small append-only log at ~/.local/share/coucou/coucou.log (Linux) or
+// %LOCALAPPDATA%\Coucou\coucou.log (Windows).
 
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
 use crate::platform;
@@ -20,7 +22,9 @@ pub fn line(message: impl AsRef<str>) {
         let _ = std::fs::remove_file(&path);
     }
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true).mode(0o600);
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
     if let Ok(mut file) = options.open(path) {
         let _ = writeln!(file, "{stamp} {}", message.as_ref());
     }

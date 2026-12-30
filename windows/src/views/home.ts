@@ -29,7 +29,7 @@ export function buildHome(
   const searchInput = h("input", {
     type: "text",
     class: "search-input",
-    placeholder: "Search web or enter URL (opens in Brave)…",
+    placeholder: "Search web or enter URL…",
     spellcheck: "false",
     autocomplete: "off",
   }) as HTMLInputElement;
@@ -39,7 +39,7 @@ export function buildHome(
     if (!q) return;
     await Bridge.searchInBrave(q);
     searchInput.value = "";
-    State.showToast("Opened in Brave");
+    State.showToast("Opened in browser");
     if (!State.pinned) onSearched();
   }
 
@@ -54,7 +54,7 @@ export function buildHome(
     "button",
     {
       class: "search-send",
-      title: "Open new tab in Brave (Enter)",
+      title: "Open new tab in browser (Enter)",
       onclick: () => void submitSearch(),
     },
     svg(ICONS.send, 13),

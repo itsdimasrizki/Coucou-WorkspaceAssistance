@@ -1,4 +1,5 @@
-// Real-time GTK clipboard history watcher persisted in ~/.config/coucou/clipboard.json.
+// Clipboard history watcher persisted in config_dir()/clipboard.json.
+// Uses GTK main-thread polling on Linux and hidden PowerShell polling on Windows.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -80,6 +81,22 @@ fn push_text(items: &mut Vec<ClipItem>, raw: &str) -> bool {
     true
 }
 
+fn record_and_emit(app: &AppHandle, text: &str) {
+    let state = app.state::<ClipboardState>();
+    let updated = {
+        let mut guard = state.items.lock().unwrap();
+        if push_text(&mut guard, text) {
+            save_to_disk(&guard);
+            Some(guard.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(items) = updated {
+        let _ = app.emit_to(island::WINDOW_LABEL, "clipboard-changed", items);
+    }
+}
+
 pub fn load(state: &ClipboardState) -> Vec<ClipItem> {
     state.items.lock().unwrap().clone()
 }
@@ -98,6 +115,7 @@ pub fn clear(state: &ClipboardState) -> Vec<ClipItem> {
     Vec::new()
 }
 
+#[cfg(target_os = "linux")]
 pub fn start_watcher(app: AppHandle) {
     let app_for_thread = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -109,22 +127,23 @@ pub fn start_watcher(app: AppHandle) {
             let app_cb = app_handle.clone();
             clipboard.request_text(move |_, maybe_text| {
                 let Some(text) = maybe_text else { return };
-                let state = app_cb.state::<ClipboardState>();
-                let updated = {
-                    let mut guard = state.items.lock().unwrap();
-                    if push_text(&mut guard, text) {
-                        save_to_disk(&guard);
-                        Some(guard.clone())
-                    } else {
-                        None
-                    }
-                };
-                if let Some(items) = updated {
-                    let _ = app_cb.emit_to(island::WINDOW_LABEL, "clipboard-changed", items);
-                }
+                record_and_emit(&app_cb, text);
             });
             gtk::glib::ControlFlow::Continue
         });
+    });
+}
+
+#[cfg(target_os = "windows")]
+pub fn start_watcher(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        if let Some(text) = platform::run_powershell("Get-Clipboard -Raw") {
+            let trimmed = text.trim_end_matches(&['\r', '\n'][..]);
+            if !trimmed.is_empty() {
+                record_and_emit(&app, trimmed);
+            }
+        }
     });
 }
 

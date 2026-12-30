@@ -258,7 +258,8 @@ pub fn run() {
                 let _ = win.show();
             }
 
-            clipboard::start_watcher(handle);
+            clipboard::start_watcher(handle.clone());
+            island::start_cursor_poll(handle);
             log::line(format!("--- Coucou {} started ---", env!("CARGO_PKG_VERSION")));
             Ok(())
         })
